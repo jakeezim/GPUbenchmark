@@ -20,29 +20,52 @@
 */
 
 
+constexpr int kAdaMajor = 8;
+constexpr int kAdaMinor = 9;
+constexpr int kAdaCoresPerSM = 128;
 
+constexpr int warmupRun = 3;
+constexpr int timedRun = 10;
 
+constexpr double bytesPerGB = 1024.0 * 1024.0 * 1024.0;
 
+// Everything is done in a check because it checks for failure along the way.
+// If a failure is caught the program terminates with exit(1)
+
+void check(cudaError_t result, const char* CUDArank) {
+    if(result != cudaSuccess) {
+        std::fprintf(stderr, "CUDA error in %s: %s\n", CUDArank, cudaGetErrorString(result));
+        std::exit(1);
+    }
+}
+
+void check(cublasStatus_t result, const char* CUDArank) {
+    if(result != CUBLAS_STATUS_SUCCESS) {
+        std::fprintf(stderr, "cuBLAS error in %s: %s\n", CUDArank, cublasGetStatusString(result));
+        std::exit(1);
+    }
+}
 
 /*
 * Get device info for card type, compute sm's, 
 * cuda cores, clock, vram, etc. (ONLY 40 SERIES CARDS)
 */
 
-constexpr int kAdaMajor = 8;
-constexpr int kAdaMinor = 9;
-constexpr int kAdaCoresPerSM = 128;
+
 
 struct DeviceInfo {
     int smCount;
-    int cudaCore;
-    double clockSpeed;
+    int cudaCores;
+    double clockGHz;
     double maxGflops;
 };
 
+
+
 DeviceInfo printDeviceInfo(int devInf) {
 
-    // package struct for CUDA toolkit for device info from cuda_runtime.h
+// package struct for CUDA toolkit for device info from cuda_runtime.h
+
 
     cudaDeviceProp prop;
     check(cudaGetDeviceProperties(&prop, devInf), "cudaGetDeviceProperties");
@@ -55,21 +78,21 @@ DeviceInfo printDeviceInfo(int devInf) {
     }
 
     int clockKHz = 0;
-    check(cudaDeviceGetAttribute(&clockKHz, cudaDevAttrClockRate, dev), 
+    check(cudaDeviceGetAttribute(&clockKHz, cudaDevAttrClockRate, devInf), 
           "cudaDeviceGetAttribute (clock rate)");
     
     int busWidth = 0;
-    check(cudaDeviceAttribute(&busWidth,
-                              cudaDevAttrGlobalMemoryBusWidth, dev),
+    check(cudaDeviceGetAttribute(&busWidth,
+                              cudaDevAttrGlobalMemoryBusWidth, devInf),
           "cudaDeviceGetAttrivute (bus width)");
     
     DeviceInfo info;
 
     info.smCount = prop.multiProcessorCount;
     info.cudaCores = kAdaCoresPerSM * info.smCount;
-    info.clockGHz = clockKHz * 1000000;
+    info.clockGHz = clockKHz / 1e6;
 
-    info.peakGflops = info.cudaCores * info.clockGHz * 2.0;
+    info.maxGflops = info.cudaCores * info.clockGHz * 2.0;
 
     std::printf("-------------------------------------\n");
     std::printf(" GPU Device:               %s\n", prop.name);
@@ -79,9 +102,104 @@ DeviceInfo printDeviceInfo(int devInf) {
     std::printf(" Clock Speed:         %.2f GHz\n", info.clockGHz);
     std::printf(" VRAM:                %.1f GB\n", prop.totalGlobalMem / std::pow(1024.0, 3));
     std::printf(" Memory bus width:    %d-bit\n", busWidth);
-    std::printf(" Theoretical FP:      %.0f GFLOPS\n", info.peakGflops);
+    std::printf(" Theoretical FP:      %.0f GFLOPS\n", info.maxGflops);
     std::printf("-------------------------------------\n");
-    return info;
+
+    return info; 
 
 }
+
+// 
+// Test 1: CUDA Core Test
+// Multiplication of matrices with cuBLAS. matrix multiply does n * n * n multiply adds.
+//
+
+void coreTest (DeviceInfo info)
+{
+    int n = 8192;
+    size_t matrixBytes = (size_t)n * n * sizeof(float);
+
+// claude assisted in how to go about setup
+    float *devA = nullptr;
+    float *devB = nullptr;
+    float *devC = nullptr;
+
+
+// matrix initialization and memory allocation
+
+    check(cudaMalloc(&devA, matrixBytes), "cudaMalloc (A)");
+    check(cudaMalloc(&devB, matrixBytes), "cudaMalloc (B)");
+    check(cudaMalloc(&devC, matrixBytes), "cudaMalloc (C)");
+
+// matrix filling. C does not have anything since it is used for output.
+    check(cudaMemset(devA, 0, matrixBytes), "cudaMemset (A)");
+    check(cudaMemset(devB, 0, matrixBytes), "cudaMemset (B)");
+
+// cuBLAS handle is settings object. Created just this once and pass it to all cuBLAS calls. 
+// gets destroyed when finihsed. Similar to FILE* in C.
+
+    cublasHandle_t handle;
+    check(cublasCreate(&handle), "cuBLAS created");
+
+    check(cublasSetMathMode(handle, CUBLAS_DEFAULT_MATH), "cuBLAS math mode");
+
+// alpha and beta for mathematical formula
+// C = alpha * (A * B) + beta * C
+    const float alpha = 1.0f;
+    const float beta = 0.0f;
+
+// cublas Sgemm is what does the multiplication on the GPU. It is what is used 
+// to measure my core timings.
+
+    for (int i = 0; i < warmupRun; i++) {
+        check(cublasSgemm(handle, CUBLAS_OP_N, CUBLAS_OP_N, 
+            n, n, n, 
+            &alpha,
+            devA, n, 
+            devB, n, 
+            &beta, 
+            devC, n), 
+            "cublasSgemm (warm-up)");
+    }
+
+    check(cudaDeviceSynchronize(), "cuda device synchronized");
+
+// event creation that is going to be used for timings
+
+    cudaEvent_t start;
+    cudaEvent_t stop;
+    check(cudaEventCreate(&start), "cuda event created (start)");
+    check(cudaEventCreate(&stop), "cuda event created (stop)");
+
+
+    float bestMs = 0.0f;
+    float totalMs = 0.0f;
+
+    for (int run = 0; run < timedRun; run++) {
+        check(cudaEventRecord(start), "cuda event recording starting... ");
+
+        check(cublasSgemm(handle, CUBLAS_OP_N, CUBLAS_OP_N,
+            n, n ,n, 
+            &alpha,
+            devA, n, 
+            devB, n, 
+            &beta, 
+            devC, n), 
+            "cublasSgemm (timed runs)");
+    }
+
+    check(cudaEventRecord(stop), "cuda event recording stopping... ");
+    check(cudaEventSynchronize(stop), "cuda event synchronized");
+
+
+    float elapsedMs = 0.0f;
+    check(cudaEventElapsedTime(&elapsedMs, start, stop), "cuda event elapsed time ");
+
+    totalMs += elapsedMs;
+
+    if (run == 0 || elapsedMs < bestMs) {
+        bestMs = elapsedMs;
+    }
+}
+
 
