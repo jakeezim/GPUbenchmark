@@ -84,7 +84,7 @@ DeviceInfo printDeviceInfo(int devInf) {
     int busWidth = 0;
     check(cudaDeviceGetAttribute(&busWidth,
                               cudaDevAttrGlobalMemoryBusWidth, devInf),
-          "cudaDeviceGetAttrivute (bus width)");
+          "cudaDeviceGetAttribute (bus width)");
     
     DeviceInfo info;
 
@@ -186,7 +186,7 @@ void coreTest (DeviceInfo info)
             &beta, 
             devC, n), 
             "cublasSgemm (timed runs)");
-    }
+    
 
     check(cudaEventRecord(stop), "cuda event recording stopping... ");
     check(cudaEventSynchronize(stop), "cuda event synchronized");
@@ -202,4 +202,35 @@ void coreTest (DeviceInfo info)
     }
 }
 
+    double flops = 2.0 * n * n * n;
+    double gflops = flops / (bestMs / 1000.0) / 1e9;
 
+
+// claude used to format print statements
+    std::printf("Matrix multiply ( %d x %d): %8.3f ms (avg %8.3f)\n", n , n, 
+    bestMs, totalMs/timedRun);
+    std::printf("  ->  %.0f GFLOPS  (%.1f%% of peak)\n", gflops, 100.0 * gflops / info.maxGflops);
+
+
+// memory and event cleanup
+        cudaEventDestroy(start);
+        cudaEventDestroy(stop);
+        cublasDestroy(handle);
+        cudaFree(devA);
+        cudaFree(devB);
+        cudaFree(devC);
+
+}
+
+
+int main() {
+    int device = 0;
+    check(cudaSetDevice(device), "cudaSetDevice");
+
+    DeviceInfo info = printDeviceInfo(device);
+
+    std::printf("[1] CUDA cores (cuBLAS 32 floating point matrix multiplication\n)");
+    coreTest(info);
+
+    return 0;
+}
