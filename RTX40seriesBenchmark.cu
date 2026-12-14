@@ -207,7 +207,7 @@ void coreTest (DeviceInfo info)
 
 
 // claude used to format print statements
-    std::printf("Matrix multiply ( %d x %d): %8.3f ms (avg %8.3f)\n", n , n, 
+    std::printf("Matrix multiply (%d x %d): %8.3f ms (avg %8.3f)\n", n , n, 
     bestMs, totalMs/timedRun);
     std::printf("  ->  %.0f GFLOPS  (%.1f%% of peak)\n", gflops, 100.0 * gflops / info.maxGflops);
 
@@ -223,13 +223,80 @@ void coreTest (DeviceInfo info)
 }
 
 
+// VRAM TEST
+
+
+//256 is written as a unsigned long long 
+void vramTest() {
+    size_t bytes = 256ull * 1024 * 1024;
+
+// source & destinations
+
+    char *devSrc = nullptr;
+    char *devDst = nullptr;
+
+    //memory allocation
+
+    check(cudaMalloc(&devSrc, bytes), "cudaMalloc (src)");
+    check(cudaMalloc(&devDst, bytes), "cudaMalloc (dst)");
+    check(cudaMemset(&devSrc, 0, bytes), "cudaMemset (src)");
+
+
+    //warm-up test runs
+    for (int i = 0; i < warmupRun; i++) {
+        check(cudaMemcpy(devDst, devSrc, bytes, cudaMemcpyDeviceToDevice), "cudaMemcpy (test)");
+    }
+    check(cudaDeviceSynchronize(), "cudaDeviceSynchronize");
+
+    cudaEvent_t start;
+    cudaEvent_t stop;
+    check(cudaEventCreate(&start), "cudaEventCreate (start)");
+    check(cudaEventCreate(&stop), "cudaEventCreate (stop)");
+
+    float bestMs = 0.0f;
+    float totalMs = 0.0f;
+
+    // test start
+
+    for (int r = 0; r < timedRun; r++) {
+        check(cudaEventRecord(start), "cuda cuda event recording starting... ");
+
+        check(cudaEventRecord(stop), "cuda cuda event recording stopping... ");
+
+        check(cudaEventSynchronize(stop), "cuda event synchornized");
+
+        // get times
+
+        float elapsedMs = 0.0f;
+        check(cudaEventElapsedTime(&elapsedMs, start, stop), "cuda elapsed time");
+
+        totalMs += elapsedMs;
+        if(r == 0 || elapsedMs < bestMs) {
+            bestMs = elapsedMs;
+        }
+    }
+
+    //bandwith equation = (bytesRead + bytesWrite) / time
+    double gbps = (2.0 * bytes) / (bestMs/ 1000.0) / 1e9;
+
+    std::printf("256 MB Copy: %8.3f ms (avg %8.3f)\n", bestMs, totalMs / timedRun);
+    std:printf(" %.1f GB/s\n", gbps);
+
+    cudaEventDestroy(start);
+    cudaEventDestroy(stop);
+    cudaFree(devSrc);
+    cudaFree(devDst);
+
+
+}
+
 int main() {
     int device = 0;
     check(cudaSetDevice(device), "cudaSetDevice");
 
     DeviceInfo info = printDeviceInfo(device);
 
-    std::printf("[1] CUDA cores (cuBLAS 32 floating point matrix multiplication\n)");
+    std::printf("[1] CUDA cores (cuBLAS 32 floating point matrix multiplication)\n");  
     coreTest(info);
 
     return 0;
