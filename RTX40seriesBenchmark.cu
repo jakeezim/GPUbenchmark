@@ -239,10 +239,10 @@ void vramTest() {
 
     check(cudaMalloc(&devSrc, bytes), "cudaMalloc (src)");
     check(cudaMalloc(&devDst, bytes), "cudaMalloc (dst)");
-    check(cudaMemset(&devSrc, 0, bytes), "cudaMemset (src)");
+    check(cudaMemset(devSrc, 0, bytes), "cudaMemset (src)");
 
 
-    //warm-up test runs
+    //warm-up test runs (FOR MEMCPY)
     for (int i = 0; i < warmupRun; i++) {
         check(cudaMemcpy(devDst, devSrc, bytes, cudaMemcpyDeviceToDevice), "cudaMemcpy (test)");
     }
@@ -259,7 +259,9 @@ void vramTest() {
     // test start
 
     for (int r = 0; r < timedRun; r++) {
-        check(cudaEventRecord(start), "cuda cuda event recording starting... ");
+        check(cudaEventRecord(start), "cuda event recording starting... ");
+
+        check(cudaMemcpy(devDst, devSrc, bytes, cudaMemcpyDeviceToDevice), "cudaMemcpy");
 
         check(cudaEventRecord(stop), "cuda cuda event recording stopping... ");
 
@@ -276,11 +278,51 @@ void vramTest() {
         }
     }
 
+   
+    
+
     //bandwith equation = (bytesRead + bytesWrite) / time
     double gbps = (2.0 * bytes) / (bestMs/ 1000.0) / 1e9;
 
     std::printf("256 MB Copy: %8.3f ms (avg %8.3f)\n", bestMs, totalMs / timedRun);
-    std:printf(" %.1f GB/s\n", gbps);
+    std::printf(" %.1f GB/s\n", gbps);
+
+
+    for (int i = 0; i < warmupRun; i++) {
+        check(cudaMemset(devDst, 1, bytes), "cudaMemset (test)");
+    }
+
+    check(cudaDeviceSynchronize(), "cudaDeviceSynchronize (write test)");
+
+    float writeBest = 0.0f;
+    float writeTotal = 0.0f;
+
+    // test start
+
+    for (int r = 0; r < timedRun; r++) {
+        check(cudaEventRecord(start), "cuda event recording starting... ");
+
+        check(cudaMemset(devDst, 1, bytes), "cudaMemset (write timed)");
+
+        check(cudaEventRecord(stop), "cuda event recording stopping... (write)");
+
+        check(cudaEventSynchronize(stop), "cuda event synchornized (write)");
+
+        // get times
+
+        float elapsedMs = 0.0f;
+        check(cudaEventElapsedTime(&elapsedMs, start, stop), "cuda elapsed time (write)");
+
+        writeTotal += elapsedMs;
+        if(r == 0 || elapsedMs < writeBest) {
+            writeBest = elapsedMs;
+        }
+    }
+
+    double writeGbps = bytes / (writeBest / 1000.0) / 1e9;
+    
+    std::printf("256 MB Write: %8.3f ms (avg %8.3f)\n", writeBest, writeTotal / timedRun);
+    std::printf(" %.1f GB/s\n", writeGbps);
 
     cudaEventDestroy(start);
     cudaEventDestroy(stop);
@@ -291,6 +333,13 @@ void vramTest() {
 }
 
 int main() {
+    int deviceCount = 0;
+    check(cudaGetDeviceCount(&deviceCount), "cudaGetDeviceCount");
+    if (deviceCount == 0) {
+        std:: fprintf(stderr, "No NVIDIA GPU Detected.\n");
+        return 1;
+    }
+
     int device = 0;
     check(cudaSetDevice(device), "cudaSetDevice");
 
@@ -299,5 +348,9 @@ int main() {
     std::printf("[1] CUDA cores (cuBLAS 32 floating point matrix multiplication)\n");  
     coreTest(info);
 
+    std::printf("\n[2] VRAM bandwidth (CUDA Memcpy)\n");
+    vramTest();
+
+    std::printf("\nDone.\n");
     return 0;
 }
