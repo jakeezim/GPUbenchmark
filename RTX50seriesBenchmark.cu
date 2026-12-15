@@ -1,0 +1,363 @@
+/**
+ * Author: Jacob Zimmerman w/AI Assistance
+ * Class: CSIS-335
+ * 
+ * 
+ * This is a benchmark program specifically made for RTX 50 Series GPU's. It will run a few tests
+ * that will be compared to NVIDIA's advertised timings.
+ */
+
+
+#include <cstdio>
+#include <cstdlib>
+#include <vector>
+#include <algorithm>
+#include <cuda_runtime.h>
+#include <cublas_v2.h>
+#include <cmath>
+
+/*
+* Test for RTX 50 series cards that use the Blackwell architecture
+* has 128 CUDA cores per Streaming Multiprocessor. 
+* 5090 : 170 SM
+* 5080 : 84 SM
+* 5070 Ti : 70 SM
+* 5070 : 48 SM
+* 5060 Ti : 36 SM
+* 5060 : 30 SM
+* 5050 : 20 SM
+*/
+
+
+constexpr int kBlackMajor = 12;
+constexpr int kBlackMinor = 0;
+constexpr int kBlackCoresPerSM = 128;
+
+constexpr int warmupRun = 3;
+constexpr int timedRun = 1000;
+
+// Everything is done in a check because it checks for failure along the way.
+// If a failure is caught the program terminates with exit(1)
+
+void check(cudaError_t result, const char* CUDArank) {
+    if(result != cudaSuccess) {
+        std::fprintf(stderr, "CUDA error in %s: %s\n", CUDArank, cudaGetErrorString(result));
+        std::exit(1);
+    }
+}
+
+void check(cublasStatus_t result, const char* CUDArank) {
+    if(result != CUBLAS_STATUS_SUCCESS) {
+        std::fprintf(stderr, "cuBLAS error in %s: %s\n", CUDArank, cublasGetStatusString(result));
+        std::exit(1);
+    }
+}
+
+/*
+* Get device info for card type, compute sm's, 
+* cuda cores, clock, vram, etc. (ONLY 50 SERIES CARDS)
+*/
+
+
+
+struct DeviceInfo {
+    int smCount;
+    int cudaCores;
+    double clockGHz;
+    double maxGflops;
+};
+
+
+
+DeviceInfo printDeviceInfo(int devInf) {
+
+// package struct for CUDA toolkit for device info from cuda_runtime.h
+
+
+    cudaDeviceProp prop;
+    check(cudaGetDeviceProperties(&prop, devInf), "cudaGetDeviceProperties");
+
+    if (prop.major != kBlackMajor || prop.minor != kBlackMinor) {
+        std::fprintf(stderr, "GPU Unsupported: %s (compute capability %d.%d).\n"
+                             "This version only supports RTX 50-series cards. \n",
+                              prop.name, prop.major, prop.minor);
+        std::exit(1);
+    }
+
+    int clockKHz = 0;
+    check(cudaDeviceGetAttribute(&clockKHz, cudaDevAttrClockRate, devInf), 
+          "cudaDeviceGetAttribute (clock rate)");
+    
+    int busWidth = 0;
+    check(cudaDeviceGetAttribute(&busWidth,
+                              cudaDevAttrGlobalMemoryBusWidth, devInf),
+          "cudaDeviceGetAttribute (bus width)");
+    
+    DeviceInfo info;
+
+    info.smCount = prop.multiProcessorCount;
+    info.cudaCores = kBlackCoresPerSM * info.smCount;
+    info.clockGHz = clockKHz / 1e6;
+
+    info.maxGflops = info.cudaCores * info.clockGHz * 2.0;
+
+    std::printf("-------------------------------------\n");
+    std::printf(" GPU Device:               %s\n", prop.name);
+    std::printf(" Compute capability:  %d.%d\n", prop.major, prop.minor);
+    std::printf(" SMs:                 %d\n", info.smCount);
+    std::printf(" CUDA cores:          %d\n", info.cudaCores);
+    std::printf(" Clock Speed:         %.2f GHz\n", info.clockGHz);
+    std::printf(" VRAM:                %.1f GB\n", prop.totalGlobalMem / std::pow(1024.0, 3));
+    std::printf(" Memory bus width:    %d-bit\n", busWidth);
+    std::printf(" Theoretical FP:      %.0f GFLOPS\n", info.maxGflops);
+    std::printf("-------------------------------------\n");
+
+    return info; 
+
+}
+
+// 
+// Test 1: CUDA Core Test
+// Multiplication of matrices with cuBLAS. matrix multiply does n * n * n multiply adds.
+//
+
+void coreTest (DeviceInfo info)
+{
+    int n = 16384;
+    size_t matrixBytes = (size_t)n * n * sizeof(float);
+
+// claude assisted in how to go about setup
+    float *devA = nullptr;
+    float *devB = nullptr;
+    float *devC = nullptr;
+
+
+// matrix initialization and memory allocation
+
+    check(cudaMalloc(&devA, matrixBytes), "cudaMalloc (A)");
+    check(cudaMalloc(&devB, matrixBytes), "cudaMalloc (B)");
+    check(cudaMalloc(&devC, matrixBytes), "cudaMalloc (C)");
+
+// matrix filling. C does not have anything since it is used for output.
+    check(cudaMemset(devA, 0, matrixBytes), "cudaMemset (A)");
+    check(cudaMemset(devB, 0, matrixBytes), "cudaMemset (B)");
+
+// cuBLAS handle is settings object. Created just this once and pass it to all cuBLAS calls. 
+// gets destroyed when finihsed. Similar to FILE* in C.
+
+    cublasHandle_t handle;
+    check(cublasCreate(&handle), "cuBLAS created");
+
+    check(cublasSetMathMode(handle, CUBLAS_DEFAULT_MATH), "cuBLAS math mode");
+
+// alpha and beta for mathematical formula
+// C = alpha * (A * B) + beta * C
+    const float alpha = 1.0f;
+    const float beta = 0.0f;
+
+// cublas Sgemm is what does the multiplication on the GPU. It is what is used 
+// to measure my core timings.
+
+    for (int i = 0; i < warmupRun; i++) {
+        check(cublasSgemm(handle, CUBLAS_OP_N, CUBLAS_OP_N, 
+            n, n, n, 
+            &alpha,
+            devA, n, 
+            devB, n, 
+            &beta, 
+            devC, n), 
+            "cublasSgemm (warm-up)");
+    }
+
+    check(cudaDeviceSynchronize(), "cuda device synchronized");
+
+// event creation that is going to be used for timings
+
+    cudaEvent_t start;
+    cudaEvent_t stop;
+    check(cudaEventCreate(&start), "cuda event created (start)");
+    check(cudaEventCreate(&stop), "cuda event created (stop)");
+
+
+    float bestMs = 0.0f;
+    float totalMs = 0.0f;
+
+    for (int run = 0; run < timedRun; run++) {
+        check(cudaEventRecord(start), "cuda event recording starting... ");
+
+        check(cublasSgemm(handle, CUBLAS_OP_N, CUBLAS_OP_N,
+            n, n ,n, 
+            &alpha,
+            devA, n, 
+            devB, n, 
+            &beta, 
+            devC, n), 
+            "cublasSgemm (timed runs)");
+    
+
+    check(cudaEventRecord(stop), "cuda event recording stopping... ");
+    check(cudaEventSynchronize(stop), "cuda event synchronized");
+
+
+    float elapsedMs = 0.0f;
+    check(cudaEventElapsedTime(&elapsedMs, start, stop), "cuda event elapsed time ");
+
+    totalMs += elapsedMs;
+
+    if (run == 0 || elapsedMs < bestMs) {
+        bestMs = elapsedMs;
+    }
+}
+
+    double flops = 2.0 * n * n * n;
+    double gflops = flops / (bestMs / 1000.0) / 1e9;
+
+
+// claude used to format print statements
+    std::printf("Matrix multiply (%d x %d): %8.3f ms (avg %8.3f)\n", n , n, 
+    bestMs, totalMs/timedRun);
+    std::printf("  ->  %.0f GFLOPS  (%.1f%% of peak)\n", gflops, 100.0 * gflops / info.maxGflops);
+
+
+// memory and event cleanup
+        cudaEventDestroy(start);
+        cudaEventDestroy(stop);
+        cublasDestroy(handle);
+        cudaFree(devA);
+        cudaFree(devB);
+        cudaFree(devC);
+
+}
+
+
+// VRAM TEST
+
+
+//256 is written as a unsigned long long 
+void vramTest() {
+    size_t bytes = 256ull * 1024 * 1024;
+
+// source & destinations
+
+    char *devSrc = nullptr;
+    char *devDst = nullptr;
+
+    //memory allocation
+
+    check(cudaMalloc(&devSrc, bytes), "cudaMalloc (src)");
+    check(cudaMalloc(&devDst, bytes), "cudaMalloc (dst)");
+    check(cudaMemset(devSrc, 0, bytes), "cudaMemset (src)");
+
+
+    //warm-up test runs (FOR MEMCPY)
+    for (int i = 0; i < warmupRun; i++) {
+        check(cudaMemcpy(devDst, devSrc, bytes, cudaMemcpyDeviceToDevice), "cudaMemcpy (test)");
+    }
+    check(cudaDeviceSynchronize(), "cudaDeviceSynchronize");
+
+    cudaEvent_t start;
+    cudaEvent_t stop;
+    check(cudaEventCreate(&start), "cudaEventCreate (start)");
+    check(cudaEventCreate(&stop), "cudaEventCreate (stop)");
+
+    float bestMs = 0.0f;
+    float totalMs = 0.0f;
+
+    // test start
+
+    for (int r = 0; r < timedRun; r++) {
+        check(cudaEventRecord(start), "cuda event recording starting... ");
+
+        check(cudaMemcpy(devDst, devSrc, bytes, cudaMemcpyDeviceToDevice), "cudaMemcpy");
+
+        check(cudaEventRecord(stop), "cuda cuda event recording stopping... ");
+
+        check(cudaEventSynchronize(stop), "cuda event synchornized");
+
+        // get times
+
+        float elapsedMs = 0.0f;
+        check(cudaEventElapsedTime(&elapsedMs, start, stop), "cuda elapsed time");
+
+        totalMs += elapsedMs;
+        if(r == 0 || elapsedMs < bestMs) {
+            bestMs = elapsedMs;
+        }
+    }
+
+   
+    
+
+    //bandwith equation = (bytesRead + bytesWrite) / time
+    double gbps = (2.0 * bytes) / (bestMs/ 1000.0) / 1e9;
+
+    std::printf("256 MB Copy: %8.3f ms (avg %8.3f)\n", bestMs, totalMs / timedRun);
+    std::printf(" %.1f GB/s\n", gbps);
+
+
+    for (int i = 0; i < warmupRun; i++) {
+        check(cudaMemset(devDst, 1, bytes), "cudaMemset (test)");
+    }
+
+    check(cudaDeviceSynchronize(), "cudaDeviceSynchronize (write test)");
+
+    float writeBest = 0.0f;
+    float writeTotal = 0.0f;
+
+    // test start
+
+    for (int r = 0; r < timedRun; r++) {
+        check(cudaEventRecord(start), "cuda event recording starting... ");
+
+        check(cudaMemset(devDst, 1, bytes), "cudaMemset (write timed)");
+
+        check(cudaEventRecord(stop), "cuda event recording stopping... (write)");
+
+        check(cudaEventSynchronize(stop), "cuda event synchornized (write)");
+
+        // get times
+
+        float elapsedMs = 0.0f;
+        check(cudaEventElapsedTime(&elapsedMs, start, stop), "cuda elapsed time (write)");
+
+        writeTotal += elapsedMs;
+        if(r == 0 || elapsedMs < writeBest) {
+            writeBest = elapsedMs;
+        }
+    }
+
+    double writeGbps = bytes / (writeBest / 1000.0) / 1e9;
+    
+    std::printf("256 MB Write: %8.3f ms (avg %8.3f)\n", writeBest, writeTotal / timedRun);
+    std::printf(" %.1f GB/s\n", writeGbps);
+
+    cudaEventDestroy(start);
+    cudaEventDestroy(stop);
+    cudaFree(devSrc);
+    cudaFree(devDst);
+
+
+}
+
+int main() {
+    int deviceCount = 0;
+    check(cudaGetDeviceCount(&deviceCount), "cudaGetDeviceCount");
+    if (deviceCount == 0) {
+        std:: fprintf(stderr, "No NVIDIA GPU Detected.\n");
+        return 1;
+    }
+
+    int device = 0;
+    check(cudaSetDevice(device), "cudaSetDevice");
+
+    DeviceInfo info = printDeviceInfo(device);
+
+    std::printf("[1] CUDA cores (cuBLAS 32 floating point matrix multiplication)\n");  
+    coreTest(info);
+
+    std::printf("\n[2] VRAM bandwidth (CUDA Memcpy)\n");
+    vramTest();
+
+    std::printf("\nDone.\n");
+    return 0;
+}

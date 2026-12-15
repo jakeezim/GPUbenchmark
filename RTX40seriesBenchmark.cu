@@ -1,3 +1,13 @@
+/**
+ * Author: Jacob Zimmerman w/AI Assistance
+ * Class: CSIS-335
+ * 
+ * 
+ * This is a benchmark program specifically made for RTX 40 Series GPU's. It will run a few tests
+ * that will be compared to NVIDIA's advertised timings.
+ */
+
+
 #include <cstdio>
 #include <cstdlib>
 #include <vector>
@@ -25,7 +35,7 @@ constexpr int kAdaMinor = 9;
 constexpr int kAdaCoresPerSM = 128;
 
 constexpr int warmupRun = 3;
-constexpr int timedRun = 10;
+constexpr int timedRun = 1000;
 
 constexpr double bytesPerGB = 1024.0 * 1024.0 * 1024.0;
 
@@ -116,7 +126,7 @@ DeviceInfo printDeviceInfo(int devInf) {
 
 void coreTest (DeviceInfo info)
 {
-    int n = 8192;
+    int n = 16384;
     size_t matrixBytes = (size_t)n * n * sizeof(float);
 
 // claude assisted in how to go about setup
@@ -228,6 +238,8 @@ void coreTest (DeviceInfo info)
 
 //256 is written as a unsigned long long 
 void vramTest() {
+
+// 256 MB = 268,435,456 bytes
     size_t bytes = 256ull * 1024 * 1024;
 
 // source & destinations
