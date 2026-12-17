@@ -1,0 +1,23 @@
+
+root@0775cba847c8:/workspace/GPUbenchmark# ./RTX50seriesBenchmark
+-------------------------------------
+ GPU Device:               NVIDIA GeForce RTX 5090
+ Compute capability:  12.0
+ SMs:                 170
+ CUDA cores:          21760
+ Clock Speed:         2.55 GHz
+ VRAM:                31.4 GB
+ Memory bus width:    512-bit
+ Theoretical FP:      110976 GFLOPS
+-------------------------------------
+[1] CUDA cores (cuBLAS 32 floating point matrix multiplication)
+Matrix multiply (16384 x 16384):   96.421 ms (avg   97.353)
+  ->  91226 GFLOPS  (82.2% of peak)
+
+[2] VRAM bandwidth (CUDA Memcpy)
+256 MB Copy:    0.350 ms (avg    0.353)
+ 1536.0 GB/s
+256 MB Write:    0.158 ms (avg    0.161)
+ 1701.5 GB/s
+
+Done.
