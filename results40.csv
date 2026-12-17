@@ -26,3 +26,6 @@ timestamp,gpu,test,bestMs,avgMs,result,unit
 2026-12-17- 00:17:44,s,vram_copy,1.226,1.398,438.0,GB/s
 2026-12-17- 00:17:44,s,vram_write,0.543,0.629,494.6,GB/s
 
+2026-12-17- 01:20:33,s,vram_copy,1.232,1.294,435.8,GB/s
+2026-12-17- 01:20:33,s,vram_write,0.562,0.628,477.5,GB/s
+

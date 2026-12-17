@@ -39,7 +39,6 @@ constexpr int kAdaCoresPerSM = 128;
 constexpr int warmupRun = 3;
 constexpr int timedRun = 1000;
 
-constexpr double bytesPerGB = 1024.0 * 1024.0 * 1024.0;
 
 // Everything is done in a check because it checks for failure along the way.
 // If a failure is caught the program terminates with exit(1)
