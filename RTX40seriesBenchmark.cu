@@ -15,6 +15,8 @@
 #include <cuda_runtime.h>
 #include <cublas_v2.h>
 #include <cmath>
+#include <cstring>
+#include <ctime>
 
 /*
 * Test for RTX 40 series cards that use the Ada Lovelace architecture
@@ -56,6 +58,38 @@ void check(cublasStatus_t result, const char* CUDArank) {
     }
 }
 
+
+void saveResult(const char* gpu, const char* test, double bestMs, double avgMs, 
+    double value, const char* unit) {
+        std::FILE* file = std::fopen("results40.csv", "a");
+        if (file == nullptr) {
+            std::printf("could not open results40.csv\n");
+            return;
+        }
+
+    // ai assistance with this part of results saving if the file is not created     
+        std::fseek(file, 0, SEEK_END);
+        if (std:: ftell(file) == 0) {
+            std::fprintf(file, "timestamp,gpu,test,bestMs,avgMs,result,unit\n");
+        }
+        
+        std::time_t now = std::time(nullptr);
+        char timestamp[32];
+        std::strftime(timestamp, sizeof(timestamp), "%Y-%m-%d- %H:%M:%S", std::localtime(&now));
+
+        std::fprintf(file, "%s,%s,%s,%.3f,%.3f,%.1f,%s\n", timestamp, gpu, test, bestMs, avgMs, value, unit);
+        std::fclose(file);
+    }
+
+    void endRun() {
+        std::FILE* file = std::fopen("results40.csv", "a");
+        if (file == nullptr) {
+            return;
+        }
+        std::fprintf(file, "\n");
+        std::fclose(file);
+    }
+
 /*
 * Get device info for card type, compute sm's, 
 * cuda cores, clock, vram, etc. (ONLY 40 SERIES CARDS)
@@ -64,6 +98,7 @@ void check(cublasStatus_t result, const char* CUDArank) {
 
 
 struct DeviceInfo {
+    char gpuName[256];
     int smCount;
     int cudaCores;
     double clockGHz;
@@ -119,17 +154,17 @@ DeviceInfo printDeviceInfo(int devInf) {
 
 }
 
-// 
-// Test 1: CUDA Core Test
-// Multiplication of matrices with cuBLAS. matrix multiply does n * n * n multiply adds.
-//
+//*******************************************************************************************/                                                                                     
+// Test 1: CUDA Core Test                                                                   //
+// Multiplication of matrices with cuBLAS. matrix multiply does n * n * n multiply adds.    //
+//***************************************************************************************** */                                                                                          
 
 void coreTest (DeviceInfo info)
 {
     int n = 16384;
     size_t matrixBytes = (size_t)n * n * sizeof(float);
 
-// claude assisted in how to go about setup
+// claude assisted in how to go about setup of nullptrs
     float *devA = nullptr;
     float *devB = nullptr;
     float *devC = nullptr;
@@ -160,6 +195,8 @@ void coreTest (DeviceInfo info)
 
 // cublas Sgemm is what does the multiplication on the GPU. It is what is used 
 // to measure my core timings.
+
+// claude assist in warmup-run setup structure.
 
     for (int i = 0; i < warmupRun; i++) {
         check(cublasSgemm(handle, CUBLAS_OP_N, CUBLAS_OP_N, 
@@ -230,14 +267,18 @@ void coreTest (DeviceInfo info)
         cudaFree(devB);
         cudaFree(devC);
 
+
+        saveResult(info.gpuName, "core_fp32", bestMs, totalMs / timedRun, gflops, "GFLOPS");
+
 }
 
-
-// VRAM TEST
-
+//************************************************************************************ */
+// Test 2: VRAM Test                                                                   //
+// Read and write speeds for VRAM                                                      //  
+//************************************************************************************ */
 
 //256 is written as a unsigned long long 
-void vramTest() {
+void vramTest(DeviceInfo info) {
 
 // 256 MB = 268,435,456 bytes
     size_t bytes = 256ull * 1024 * 1024;
@@ -341,10 +382,51 @@ void vramTest() {
     cudaFree(devSrc);
     cudaFree(devDst);
 
-
+    //ai assistance used to help save results to file
+    saveResult(info.gpuName, "vram_copy", bestMs, totalMs / timedRun, gbps, "GB/s");
+    saveResult(info.gpuName, "vram_write", writeBest, writeTotal / timedRun, writeGbps, "GB/s");
 }
 
-int main() {
+
+
+
+int main(int argc, char* argv[]) {
+
+    bool coreRun = true;
+    bool vramRun = true;
+
+    if (argc > 1) {
+        if (std::strcmp(argv[1], "core") == 0) {
+            vramRun = false;
+        } else if (std::strcmp(argv[1], "vram") == 0) {
+            coreRun = false;
+        } else {
+            std::fprintf(stderr, "Usage: %s [core | vram]\n", argv[0]);
+            return 1;
+        }
+    } else {
+        std::printf("Select a test:\n");
+        std::printf(" 1) CUDA core test\n");
+        std::printf(" 2) VRAM test\n");
+        std::printf(" 3) both\n");
+        std::printf("Choice: ");
+
+        int choice = 0;
+        if (std::scanf("%d", &choice) != 1) {
+            std::fprintf(stderr, "Invalid input.\n");
+            return 1;
+        }
+
+        if (choice == 1) {
+            vramRun = false;
+        } else if (choice == 2) {
+            coreRun = false;
+        } else if (choice != 3) {
+            std::fprintf(stderr, "Invalid choice.\n");
+            return 1;
+        }
+    }
+
     int deviceCount = 0;
     check(cudaGetDeviceCount(&deviceCount), "cudaGetDeviceCount");
     if (deviceCount == 0) {
@@ -357,12 +439,17 @@ int main() {
 
     DeviceInfo info = printDeviceInfo(device);
 
-    std::printf("[1] CUDA cores (cuBLAS 32 floating point matrix multiplication)\n");  
-    coreTest(info);
+    if (coreRun) {
+        std::printf("[1] CUDA cores (cuBLAS 32 floating point matrix multiplication)\n");  
+        coreTest(info);
+    }
 
-    std::printf("\n[2] VRAM bandwidth (CUDA Memcpy)\n");
-    vramTest();
+    if (vramRun) {
+        std::printf("\n[2] VRAM bandwidth (CUDA Memcpy)\n");
+        vramTest(info);
+    }
 
+    endRun();
     std::printf("\nDone.\n");
     return 0;
 }

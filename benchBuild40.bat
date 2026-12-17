@@ -3,7 +3,10 @@
 :: .bat file to compile and run program making it easier for user experience. (Created entirely by claude).
 
 @echo off
-call "C:\Program Files (x86)\Microsoft Visual Studio\18\BuildTools\VC\Auxiliary\Build\vcvars64.bat" >nul
+setlocal
+cd /d "%~dp0"
+
+where cl >nul 2>nul || call "C:\Program Files (x86)\Microsoft Visual Studio\18\BuildTools\VC\Auxiliary\Build\vcvars64.bat" >nul
 nvcc -O3 -std=c++17 -arch=sm_89 RTX40seriesBenchmark.cu -o RTX40seriesBenchmark -lcublas
-if %errorlevel%==0 RTX40seriesBenchmark.exe
+if %errorlevel%==0 RTX40seriesBenchmark.exe %*
 pause
