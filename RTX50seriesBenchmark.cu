@@ -67,12 +67,12 @@ void saveResult(const char* gpu, const char* test, double bestMs, double avgMs,
     // ai assistance with this part of results saving if the file is not created     
         std::fseek(file, 0, SEEK_END);
         if (std:: ftell(file) == 0) {
-            std::fprintf(file, "timestamp, gpu, test, bestMs, avgMs. result, unit\n");
+            std::fprintf(file, "timestamp,gpu,test,bestMs,avgMs,result,unit\n");
         }
         
         std::time_t now = std::time(nullptr);
         char timestamp[32];
-        std:strftime(timestamp, sizeof(timestamp), "%Y-%m-%d- %H:%M:%S", std::localtime(&now));
+        std::strftime(timestamp, sizeof(timestamp), "%Y-%m-%d %H:%M:%S", std::localtime(&now));
 
         std::fprintf(file, "%s,%s,%s,%.3f,%.3f,%.1f,%s\n", timestamp, gpu, test, bestMs, avgMs, value, unit);
         std::fclose(file);
@@ -80,7 +80,7 @@ void saveResult(const char* gpu, const char* test, double bestMs, double avgMs,
 
 
 void endRun() {
-    std::FILE* file = std::fopen("results40.csv", "a");
+    std::FILE* file = std::fopen("results50.csv", "a");
     if (file == nullptr) {
         return;
     }
@@ -265,6 +265,8 @@ void coreTest (DeviceInfo info)
         cudaFree(devA);
         cudaFree(devB);
         cudaFree(devC);
+
+        saveResult(info.gpuName, "core_fp32", bestMs, totalMs / timedRun, gflops, "GFLOPS");
 }
 
 
@@ -396,6 +398,28 @@ int main(int argc, char* argv[]) {
             coreRun = false;
         } else {
             std::fprintf(stderr, "Usage: %s [core | vram]\n", argv[0]);
+            return 1;
+        }
+    } else {
+
+        std::printf("Select a test:\n");
+        std::printf(" 1) CUDA core test\n");
+        std::printf(" 2) VRAM test\n");
+        std::printf(" 3) both\n");
+        std::printf("Choice: ");
+
+        int choice = 0;
+        if (std::scanf("%d", &choice) != 1) {
+            std::fprintf(stderr, "Invalid input.\n");
+            return 1;
+        }
+
+        if (choice == 1) {
+            vramRun = false;
+        } else if (choice == 2) {
+            coreRun = false;
+        } else if (choice != 3) {
+            std::fprintf(stderr, "Invalid choice.\n");
             return 1;
         }
     }
